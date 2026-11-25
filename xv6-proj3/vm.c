@@ -328,14 +328,16 @@ copyuvm(pde_t *pgdir, uint sz)
       panic("copyuvm: page not present");
     pa = PTE_ADDR(*pte);
     flags = PTE_FLAGS(*pte);
-    if(flags & PTE_W) flags = (flags & ~PTE_W) | PTE_COW;
+    if(flags & PTE_W)
+      flags = (flags & ~PTE_W) | PTE_COW;
     if(mappages(d, (void*)i, PGSIZE, pa, flags) < 0)
       goto bad;
     inc_refcount(pa);
   }
   for(i = 0; i < sz; i+= PGSIZE){
     pte = walkpgdir(pgdir,(void*)i, 0);
-    if(*pte & PTE_W) *pte = (*pte & ~PTE_W) | PTE_COW;
+    if(*pte & PTE_W)
+      *pte = (*pte & ~PTE_W) | PTE_COW;
   }
   lcr3(V2P(pgdir));
   return d;
@@ -400,8 +402,10 @@ copyout(pde_t *pgdir, uint va, void *p, uint len)
       return -1;
     pte = walkpgdir(pgdir, (char*)va0, 0);
     if(*pte & PTE_COW){
-      if(resolve_cow(pte) < 0) return -1;
-      if(myproc() && myproc()->pgdir == pgdir) lcr3(V2P(pgdir));
+      if(resolve_cow(pte) < 0)
+        return -1;
+      if(myproc() && myproc()->pgdir == pgdir)
+        lcr3(V2P(pgdir));
       pa0 = P2V(PTE_ADDR(*pte));
     }
     if(!(*pte & PTE_W))
@@ -424,10 +428,13 @@ page_fault(uint err)
   struct proc *p = myproc();
   pte_t *pte;
 
-  if(p == 0 || va >= p->sz || va >= KERNBASE || (err & 3) != 3 || (err & 8))
+  if(p == 0 || va >= p->sz || va >= KERNBASE ||
+     (err & 3) != 3 || (err & 8))
     return -1;
   pte = walkpgdir(p->pgdir, (void*)PGROUNDDOWN(va), 0);
-  if(pte == 0 || (*pte & (PTE_P | PTE_U | PTE_COW)) != (PTE_P | PTE_U | PTE_COW) || (*pte & PTE_W)) 
+  if(pte == 0 ||
+     (*pte & (PTE_P | PTE_U | PTE_COW)) != (PTE_P | PTE_U | PTE_COW) ||
+     (*pte & PTE_W))
     return -1;
   if(resolve_cow(pte) < 0)
     return -1;
