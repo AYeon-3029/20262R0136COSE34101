@@ -327,14 +327,15 @@ copyuvm(pde_t *pgdir, uint sz)
     if(!(*pte & PTE_P))
       panic("copyuvm: page not present");
     pa = PTE_ADDR(*pte);
-    flags = PTE_FLAGS(*pte) & ~PTE_W;
+    flags = PTE_FLAGS(*pte);
+    if(flags & PTE_W) flags = (flags & ~PTE_W) | PTE_COW;
     if(mappages(d, (void*)i, PGSIZE, pa, flags) < 0)
       goto bad;
     inc_refcount(pa);
   }
   for(i = 0; i < sz; i+= PGSIZE){
     pte = walkpgdir(pgdir,(void*)i, 0);
-    *pte &= ~PTE_W;
+    if(*pte & PTE_W) *pte = (*pte & ~PTE_W) | PTE_COW;
   }
   lcr3(V2P(pgdir));
   return d;
@@ -352,11 +353,33 @@ uva2ka(pde_t *pgdir, char *uva)
   pte_t *pte;
 
   pte = walkpgdir(pgdir, uva, 0);
-  if((*pte & PTE_P) == 0)
+  if(pte == 0 || (*pte & PTE_P) == 0)
     return 0;
   if((*pte & PTE_U) == 0)
     return 0;
   return (char*)P2V(PTE_ADDR(*pte));
+}
+
+static int
+resolve_cow(pte_t *pte)
+{
+  uint pa = PTE_ADDR(*pte);
+  uint refs = get_refcount(pa);
+  uint flags = (PTE_FLAGS(*pte) | PTE_W) & ~PTE_COW;
+  char *mem;
+
+  if(refs == 0)
+    return -1;
+  if(refs == 1){
+    *pte = pa | flags;
+    return 0;
+  }
+  if((mem = kalloc()) == 0)
+    return -1;
+  memmove(mem, P2V(pa), PGSIZE);
+  *pte = V2P(mem) | flags;
+  dec_refcount(pa);
+  return 0;
 }
 
 // Copy len bytes from p to user address va in page table pgdir.
@@ -367,12 +390,21 @@ copyout(pde_t *pgdir, uint va, void *p, uint len)
 {
   char *buf, *pa0;
   uint n, va0;
+  pte_t *pte;
 
   buf = (char*)p;
   while(len > 0){
     va0 = (uint)PGROUNDDOWN(va);
     pa0 = uva2ka(pgdir, (char*)va0);
     if(pa0 == 0)
+      return -1;
+    pte = walkpgdir(pgdir, (char*)va0, 0);
+    if(*pte & PTE_COW){
+      if(resolve_cow(pte) < 0) return -1;
+      if(myproc() && myproc()->pgdir == pgdir) lcr3(V2P(pgdir));
+      pa0 = P2V(PTE_ADDR(*pte));
+    }
+    if(!(*pte & PTE_W))
       return -1;
     n = PGSIZE - (va - va0);
     if(n > len)
@@ -385,16 +417,22 @@ copyout(pde_t *pgdir, uint va, void *p, uint len)
   return 0;
 }
 
-void
-page_fault(void)
+int
+page_fault(uint err)
 {
   uint va = rcr2();
-  if(va < 0) {
-    panic("Invalid access");
-    return;
-  }
-  
-  return;
+  struct proc *p = myproc();
+  pte_t *pte;
+
+  if(p == 0 || va >= p->sz || va >= KERNBASE || (err & 3) != 3 || (err & 8))
+    return -1;
+  pte = walkpgdir(p->pgdir, (void*)PGROUNDDOWN(va), 0);
+  if(pte == 0 || (*pte & (PTE_P | PTE_U | PTE_COW)) != (PTE_P | PTE_U | PTE_COW) || (*pte & PTE_W)) 
+    return -1;
+  if(resolve_cow(pte) < 0)
+    return -1;
+  lcr3(V2P(p->pgdir));
+  return 0;
 }
 
 //PAGEBREAK!
